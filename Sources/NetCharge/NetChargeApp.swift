@@ -16,6 +16,8 @@ final class DashboardModel: ObservableObject {
     @Published var selectedLimit = 80.0
     @Published var busy = false
     @Published var message: String?
+    @Published private(set) var localIPs: [LocalIPAddress] = []
+    @Published private(set) var localIPError: String?
 
     private let network = NetworkMonitor()
     private var currentRates = NetworkRates(interface: "—", downloadBytesPerSecond: 0, uploadBytesPerSecond: 0)
@@ -58,6 +60,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private func refreshDetails() {
+        detectLocalIPs()
         battery = BatteryMonitor.read()
         if let data = try? Data(contentsOf: URL(fileURLWithPath: statusPath)),
            let report = try? JSONDecoder().decode(HelperReport.self, from: data),
@@ -74,6 +77,17 @@ final class DashboardModel: ObservableObject {
             }
         } else {
             chargeState = nil
+        }
+    }
+
+    func detectLocalIPs() {
+        do {
+            let addresses = try LocalIPMonitor.read()
+            if localIPs != addresses { localIPs = addresses }
+            localIPError = nil
+        } catch {
+            localIPs = []
+            localIPError = "无法读取本机网络接口，请重试"
         }
     }
 
@@ -183,6 +197,7 @@ private final class SpeedStatusView: NSView {
 @MainActor
 private final class NetChargeDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = DashboardModel()
+    private let dockLock = DockLockController()
     private let popover = NSPopover()
     private let statusView = SpeedStatusView()
     private var statusItem: NSStatusItem?
@@ -201,8 +216,8 @@ private final class NetChargeDelegate: NSObject, NSApplicationDelegate, NSPopove
 
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: DashboardView(model: model))
-        popover.contentSize = NSSize(width: 368, height: 360)
+        popover.contentViewController = NSHostingController(rootView: DashboardView(model: model, dockLock: dockLock))
+        popover.contentSize = NSSize(width: 368, height: 560)
 
         model.onRatesChanged = { [weak self] rates in
             guard let self, let item = self.statusItem else { return }
@@ -220,6 +235,7 @@ private final class NetChargeDelegate: NSObject, NSApplicationDelegate, NSPopove
             popover.performClose(nil)
         } else {
             model.setPopoverVisible(true)
+            dockLock.refreshDisplays()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             startOutsideClickMonitor()
         }
@@ -247,12 +263,18 @@ private final class NetChargeDelegate: NSObject, NSApplicationDelegate, NSPopove
     func applicationDidResignActive(_ notification: Notification) {
         popover.close()
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        dockLock.stop()
+    }
 }
 
 private struct DashboardView: View {
     @ObservedObject var model: DashboardModel
+    @ObservedObject var dockLock: DockLockController
 
     var body: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("网络 · \(model.rates.interface)").font(.headline)
                 HStack {
@@ -260,6 +282,7 @@ private struct DashboardView: View {
                     Spacer()
                     Label("上传 \(SpeedFormat.string(model.rates.uploadBytesPerSecond))", systemImage: "arrow.up")
                 }
+                LocalIPCard(model: model)
                 Divider()
                 Text("电池").font(.headline)
                 if let battery = model.battery {
@@ -309,33 +332,110 @@ private struct DashboardView: View {
                     Text(message).font(.caption).foregroundStyle(.secondary)
                 }
                 Divider()
+                DockLockView(controller: dockLock)
+                Divider()
                 Button("退出 NetCharge") { NSApplication.shared.terminate(nil) }
             }
             .padding(14)
             .frame(width: 340)
+        }
+        .frame(width: 368, height: 560)
+    }
+}
+
+private struct LocalIPCard: View {
+    @ObservedObject var model: DashboardModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "network")
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+                .frame(width: 38, height: 38)
+                .background(Color.primary.opacity(0.07), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text("内网 IP").font(.headline)
+                if let error = model.localIPError {
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                } else if model.localIPs.isEmpty {
+                    Text("未检测到内网 IPv4")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.localIPs) { ip in
+                        Text("\(ip.address) · \(ip.interface)")
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("检测") { model.detectLocalIPs() }
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+                .clipShape(Capsule())
+                .help("读取本机 Wi-Fi / 以太网的内网 IPv4 地址")
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct DockLockView: View {
+    @ObservedObject var controller: DockLockController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("锁定程序坞显示器", isOn: Binding(
+                get: { controller.enabled }, set: { controller.setEnabled($0) }
+            ))
+            Picker("目标屏幕", selection: Binding(
+                get: { controller.targetID }, set: { controller.selectDisplay($0) }
+            )) {
+                ForEach(Array(controller.displays.enumerated()), id: \.element.id) { index, display in
+                    Text("\(index + 1). \(display.name)").tag(display.id)
+                }
+                if !controller.displays.contains(where: { $0.id == controller.targetID }) {
+                    Text("所选显示器未连接").tag(controller.targetID)
+                }
+            }
+            .disabled(controller.displays.isEmpty)
+
+            Text(controller.status)
+                .font(.caption)
+                .foregroundStyle(controller.protecting ? Color.green : Color.secondary)
+            if controller.needsAccessibility {
+                Button("授权辅助功能…") { controller.requestAccessibility() }
+            }
+            Text("仅支持底部程序坞。先将指针移到目标屏幕底边唤出程序坞；锁定会在其他屏幕底边将指针向内轻移。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
 @main
-struct NetChargeApp: App {
-    private static let instanceLock: SingleInstanceLock = {
+@MainActor
+enum NetChargeMain {
+    private static var instanceLock: SingleInstanceLock?
+    private static var delegate: NetChargeDelegate?
+
+    static func main() {
         do {
-            return try SingleInstanceLock()
+            instanceLock = try SingleInstanceLock()
         } catch SingleInstanceLock.LockError.alreadyRunning {
             exit(EXIT_SUCCESS)
         } catch {
             NSLog("NetCharge could not acquire its single-instance lock: %@", String(describing: error))
             exit(EXIT_FAILURE)
         }
-    }()
 
-    @NSApplicationDelegateAdaptor(NetChargeDelegate.self) private var delegate
-
-    init() {
-        _ = Self.instanceLock
-    }
-
-    var body: some Scene {
-        Settings { EmptyView() }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let appDelegate = NetChargeDelegate()
+        delegate = appDelegate
+        app.delegate = appDelegate
+        app.run()
     }
 }

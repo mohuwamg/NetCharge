@@ -1,3 +1,6 @@
 .build/
 dist/
 downloads/
+# Keep project tests visible even when a user's global ignore contains "tests".
+!/Tests/
+!/Tests/**

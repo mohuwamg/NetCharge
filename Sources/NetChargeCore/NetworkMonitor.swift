@@ -54,7 +54,7 @@ public final class NetworkMonitor {
         )
     }
 
-    private static func primaryInterface() -> String? {
+    static func primaryInterface() -> String? {
         if let state = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
            let name = state["PrimaryInterface"] as? String, !name.isEmpty {
             if !isVirtual(name) { return name }
