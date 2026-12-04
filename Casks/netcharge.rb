@@ -1,6 +1,6 @@
 cask "netcharge" do
-  version "0.1.5-build.6"
-  sha256 "05921d9331e927e318b6f3d53d3c9b25eaa805b81677be8bc6ccf3757179f9fe"
+  version "0.1.7-build.7"
+  sha256 "01bdda945a81df59e3e3c4dc62dae7e26a34abd6af5290adcf915ea67e3069e6"
 
   url "https://github.com/mohuwamg/NetCharge/releases/download/v#{version}/NetCharge-macOS-arm64.dmg"
   name "NetCharge"
